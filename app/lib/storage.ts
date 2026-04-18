@@ -1,4 +1,4 @@
-import { Redis } from "@upstash/redis";
+import Redis from "ioredis";
 import type { RoomState } from "./game-store";
 
 export interface RoomStorage {
@@ -32,39 +32,37 @@ class MemoryStorage implements RoomStorage {
   }
 }
 
-function redisCreds() {
-  const url =
-    process.env.UPSTASH_REDIS_REST_URL ??
-    process.env.KV_REST_API_URL ??
-    process.env.REDIS_URL;
-  const token =
-    process.env.UPSTASH_REDIS_REST_TOKEN ??
-    process.env.KV_REST_API_TOKEN ??
-    process.env.REDIS_TOKEN;
-  return url && token ? { url, token } : null;
-}
-
 class RedisStorage implements RoomStorage {
-  private redis: Redis;
-  constructor(creds: { url: string; token: string }) {
-    this.redis = new Redis(creds);
-  }
+  constructor(private client: Redis) {}
   async get(code: string) {
-    const data = await this.redis.get<RoomState>(roomKey(code));
-    return data ?? null;
+    const raw = await this.client.get(roomKey(code));
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as RoomState;
+    } catch {
+      return null;
+    }
   }
   async setIfAbsent(room: RoomState) {
-    const result = await this.redis.set(roomKey(room.code), room, {
-      nx: true,
-      ex: ROOM_TTL_SECONDS,
-    });
+    const result = await this.client.set(
+      roomKey(room.code),
+      JSON.stringify(room),
+      "EX",
+      ROOM_TTL_SECONDS,
+      "NX",
+    );
     return result === "OK";
   }
   async set(room: RoomState) {
-    await this.redis.set(roomKey(room.code), room, { ex: ROOM_TTL_SECONDS });
+    await this.client.set(
+      roomKey(room.code),
+      JSON.stringify(room),
+      "EX",
+      ROOM_TTL_SECONDS,
+    );
   }
   async delete(code: string) {
-    await this.redis.del(roomKey(code));
+    await this.client.del(roomKey(code));
   }
 }
 
@@ -72,14 +70,41 @@ declare global {
   // eslint-disable-next-line no-var
   var __quizStorage: RoomStorage | undefined;
   // eslint-disable-next-line no-var
+  var __quizRedis: Redis | undefined;
+  // eslint-disable-next-line no-var
   var __quizMemoryRooms: Map<string, RoomState> | undefined;
+}
+
+function resolveRedisUrl(): string | null {
+  const raw =
+    process.env.REDIS_URL ??
+    process.env.UPSTASH_REDIS_URL ??
+    process.env.KV_URL;
+  if (!raw) return null;
+  if (!raw.startsWith("redis://") && !raw.startsWith("rediss://")) return null;
+  return raw;
+}
+
+function getRedisClient(): Redis | null {
+  if (globalThis.__quizRedis) return globalThis.__quizRedis;
+  const url = resolveRedisUrl();
+  if (!url) return null;
+  const client = new Redis(url, {
+    maxRetriesPerRequest: 3,
+    lazyConnect: false,
+  });
+  client.on("error", (err: Error) => {
+    console.error("[redis] error:", err.message);
+  });
+  globalThis.__quizRedis = client;
+  return client;
 }
 
 export function getStorage(): RoomStorage {
   if (globalThis.__quizStorage) return globalThis.__quizStorage;
-  const creds = redisCreds();
-  if (creds) {
-    globalThis.__quizStorage = new RedisStorage(creds);
+  const client = getRedisClient();
+  if (client) {
+    globalThis.__quizStorage = new RedisStorage(client);
   } else {
     globalThis.__quizMemoryRooms ??= new Map();
     globalThis.__quizStorage = new MemoryStorage(globalThis.__quizMemoryRooms);

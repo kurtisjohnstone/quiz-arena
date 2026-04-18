@@ -8,7 +8,7 @@
     "start": "next start"
   },
   "dependencies": {
-    "@upstash/redis": "^1.37.0",
+    "ioredis": "^5.10.1",
     "next": "^15.5.15",
     "qrcode.react": "^4.2.0",
     "react": "^19.0.0",
