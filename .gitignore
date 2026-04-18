@@ -1,0 +1,29 @@
+# deps
+node_modules/
+.pnp
+.pnp.*
+.yarn/*
+
+# Next.js build output
+.next/
+out/
+build/
+dist/
+
+# logs & caches
+*.log
+.npm
+.eslintcache
+.turbo
+
+# env
+.env*.local
+.env
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.swp
