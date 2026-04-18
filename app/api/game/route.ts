@@ -13,8 +13,8 @@ import {
 } from "@/app/lib/game-store";
 import { QUESTIONS } from "@/app/lib/questions";
 
-function snapshot(code: string) {
-  const room = getRoom(code);
+async function snapshot(code: string) {
+  const room = await getRoom(code);
   if (!room) return null;
   const now = Date.now();
   const locked = isLocked(room);
@@ -49,7 +49,7 @@ export async function GET(request: Request) {
   if (!code) {
     return NextResponse.json({ error: "Missing code" }, { status: 400 });
   }
-  const snap = snapshot(code);
+  const snap = await snapshot(code);
   if (!snap) {
     return NextResponse.json({ error: "Room not found" }, { status: 404 });
   }
@@ -65,19 +65,25 @@ export async function POST(request: Request) {
   const { action } = body;
 
   if (action === "create") {
-    const result = createRoom(body.name ?? "");
+    const result = await createRoom(body.name ?? "");
     if ("error" in result) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
-    return NextResponse.json({ ...result, state: snapshot(result.code) });
+    return NextResponse.json({
+      ...result,
+      state: await snapshot(result.code),
+    });
   }
 
   if (action === "join") {
-    const result = joinRoom(body.code ?? "", body.name ?? "");
+    const result = await joinRoom(body.code ?? "", body.name ?? "");
     if ("error" in result) {
       return NextResponse.json({ error: result.error }, { status: 400 });
     }
-    return NextResponse.json({ ...result, state: snapshot(body.code) });
+    return NextResponse.json({
+      ...result,
+      state: await snapshot(body.code),
+    });
   }
 
   const code: string = body.code ?? "";
@@ -86,19 +92,19 @@ export async function POST(request: Request) {
   let result: { error?: string } = {};
   switch (action) {
     case "leave":
-      leaveRoom(code, playerId);
+      await leaveRoom(code, playerId);
       return NextResponse.json({ ok: true });
     case "start":
-      result = startGame(code, playerId);
+      result = await startGame(code, playerId);
       break;
     case "answer":
-      result = submitAnswer(code, playerId, body.questionIndex, body.answer);
+      result = await submitAnswer(code, playerId, body.questionIndex, body.answer);
       break;
     case "next":
-      result = nextQuestion(code, playerId);
+      result = await nextQuestion(code, playerId);
       break;
     case "lobby":
-      result = backToLobby(code, playerId);
+      result = await backToLobby(code, playerId);
       break;
     default:
       return NextResponse.json({ error: "Unknown action" }, { status: 400 });
@@ -107,5 +113,5 @@ export async function POST(request: Request) {
   if (result.error) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
-  return NextResponse.json({ ok: true, state: snapshot(code) });
+  return NextResponse.json({ ok: true, state: await snapshot(code) });
 }

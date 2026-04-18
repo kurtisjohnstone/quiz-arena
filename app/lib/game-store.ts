@@ -1,4 +1,5 @@
 import { QUESTIONS } from "./questions";
+import { getStorage } from "./storage";
 
 export const TIME_LIMIT = 10;
 
@@ -20,18 +21,6 @@ export type RoomState = {
   answers: Record<string, number>;
   createdAt: number;
 };
-
-type Store = {
-  rooms: Map<string, RoomState>;
-};
-
-declare global {
-  // eslint-disable-next-line no-var
-  var __quizStore: Store | undefined;
-}
-
-const store: Store = globalThis.__quizStore ?? { rooms: new Map() };
-globalThis.__quizStore = store;
 
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
@@ -70,27 +59,34 @@ export function isLocked(room: RoomState): boolean {
   return expired || everyoneAnswered;
 }
 
-export function getRoom(code: string): RoomState | null {
-  return store.rooms.get(code.toUpperCase()) ?? null;
+export async function getRoom(code: string): Promise<RoomState | null> {
+  return getStorage().get(code.toUpperCase());
 }
 
-export function createRoom(hostName: string): { code: string; playerId: string } | { error: string } {
+export async function createRoom(
+  hostName: string,
+): Promise<{ code: string; playerId: string } | { error: string }> {
   const name = hostName.trim().slice(0, 20);
   if (!name) return { error: "Nickname required" };
 
-  let code = makeCode();
-  while (store.rooms.has(code)) code = makeCode();
-
-  const room = newRoom(code);
-  const playerId = randomId();
-  room.players.push({ id: playerId, name, score: 0 });
-  room.hostId = playerId;
-  store.rooms.set(code, room);
-  return { code, playerId };
+  const storage = getStorage();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = makeCode();
+    const room = newRoom(code);
+    const playerId = randomId();
+    room.players.push({ id: playerId, name, score: 0 });
+    room.hostId = playerId;
+    const ok = await storage.setIfAbsent(room);
+    if (ok) return { code, playerId };
+  }
+  return { error: "Could not allocate room code" };
 }
 
-export function joinRoom(code: string, name: string): { playerId: string } | { error: string } {
-  const room = getRoom(code);
+export async function joinRoom(
+  code: string,
+  name: string,
+): Promise<{ playerId: string } | { error: string }> {
+  const room = await getRoom(code);
   if (!room) return { error: "Room not found" };
   if (room.stage !== "lobby") return { error: "Game already in progress" };
 
@@ -103,23 +99,29 @@ export function joinRoom(code: string, name: string): { playerId: string } | { e
   const playerId = randomId();
   room.players.push({ id: playerId, name: trimmed, score: 0 });
   if (!room.hostId) room.hostId = playerId;
+  await getStorage().set(room);
   return { playerId };
 }
 
-export function leaveRoom(code: string, playerId: string) {
-  const room = getRoom(code);
+export async function leaveRoom(code: string, playerId: string) {
+  const room = await getRoom(code);
   if (!room) return;
   room.players = room.players.filter((p) => p.id !== playerId);
   if (room.hostId === playerId) {
     room.hostId = room.players[0]?.id ?? null;
   }
   if (room.players.length === 0) {
-    store.rooms.delete(room.code);
+    await getStorage().delete(room.code);
+    return;
   }
+  await getStorage().set(room);
 }
 
-export function startGame(code: string, playerId: string): { error?: string } {
-  const room = getRoom(code);
+export async function startGame(
+  code: string,
+  playerId: string,
+): Promise<{ error?: string }> {
+  const room = await getRoom(code);
   if (!room) return { error: "Room not found" };
   if (room.hostId !== playerId) return { error: "Only the host can start" };
   if (room.players.length === 0) return { error: "No players" };
@@ -128,16 +130,17 @@ export function startGame(code: string, playerId: string): { error?: string } {
   room.questionStartedAt = Date.now();
   room.answers = {};
   room.players = room.players.map((p) => ({ ...p, score: 0 }));
+  await getStorage().set(room);
   return {};
 }
 
-export function submitAnswer(
+export async function submitAnswer(
   code: string,
   playerId: string,
   questionIndex: number,
   answer: number,
-): { error?: string } {
-  const room = getRoom(code);
+): Promise<{ error?: string }> {
+  const room = await getRoom(code);
   if (!room) return { error: "Room not found" };
   if (room.stage !== "playing") return { error: "Not playing" };
   if (room.questionIndex !== questionIndex) return { error: "Question mismatch" };
@@ -150,11 +153,15 @@ export function submitAnswer(
   if (answer === q.correctIndex) {
     player.score += 1;
   }
+  await getStorage().set(room);
   return {};
 }
 
-export function nextQuestion(code: string, playerId: string): { error?: string } {
-  const room = getRoom(code);
+export async function nextQuestion(
+  code: string,
+  playerId: string,
+): Promise<{ error?: string }> {
+  const room = await getRoom(code);
   if (!room) return { error: "Room not found" };
   if (room.hostId !== playerId) return { error: "Only the host can advance" };
   if (room.stage !== "playing") return { error: "Not playing" };
@@ -162,16 +169,20 @@ export function nextQuestion(code: string, playerId: string): { error?: string }
   if (nextIdx >= QUESTIONS.length) {
     room.stage = "finished";
     room.questionStartedAt = null;
-    return {};
+  } else {
+    room.questionIndex = nextIdx;
+    room.questionStartedAt = Date.now();
+    room.answers = {};
   }
-  room.questionIndex = nextIdx;
-  room.questionStartedAt = Date.now();
-  room.answers = {};
+  await getStorage().set(room);
   return {};
 }
 
-export function backToLobby(code: string, playerId: string): { error?: string } {
-  const room = getRoom(code);
+export async function backToLobby(
+  code: string,
+  playerId: string,
+): Promise<{ error?: string }> {
+  const room = await getRoom(code);
   if (!room) return { error: "Room not found" };
   if (room.hostId !== playerId) return { error: "Only the host" };
   room.stage = "lobby";
@@ -179,5 +190,6 @@ export function backToLobby(code: string, playerId: string): { error?: string } 
   room.questionStartedAt = null;
   room.answers = {};
   room.players = room.players.map((p) => ({ ...p, score: 0 }));
+  await getStorage().set(room);
   return {};
 }

@@ -16,10 +16,12 @@ function getLanIp(): string | null {
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const headerHost = request.headers.get("host") ?? url.host;
+  const proto =
+    request.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "");
   const [hostname, port] = headerHost.split(":");
+  const isVercel = !!process.env.VERCEL;
   const isLoopback = hostname === "localhost" || hostname === "127.0.0.1";
-  const lan = isLoopback ? getLanIp() : null;
+  const lan = !isVercel && isLoopback ? getLanIp() : null;
   const resolvedHost = lan ? (port ? `${lan}:${port}` : lan) : headerHost;
-  const joinUrl = `${url.protocol}//${resolvedHost}/`;
-  return NextResponse.json({ joinUrl });
+  return NextResponse.json({ joinUrl: `${proto}://${resolvedHost}/` });
 }
